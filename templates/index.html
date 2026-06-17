@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>餐厅排队叫号系统 - 前台</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background: #f5f5f5; font-family: "Microsoft YaHei", sans-serif; }
+        .queue-card { background: white; border-radius: 8px; padding: 16px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 16px; }
+        .queue-header { font-size: 1.2rem; font-weight: bold; padding: 8px 12px; border-radius: 6px; margin-bottom: 12px; color: white; }
+        .type-A .queue-header { background: #198754; }
+        .type-B .queue-header { background: #0d6efd; }
+        .type-C .queue-header { background: #fd7e14; }
+        .type-D .queue-header { background: #6f42c1; }
+        .ticket-item { padding: 8px 12px; border-radius: 4px; margin-bottom: 6px; font-size: 1.1rem; }
+        .ticket-calling { background: #fff3cd; border-left: 4px solid #ffc107; font-weight: bold; }
+        .ticket-ready { background: #cfe2ff; border-left: 4px solid #0d6efd; }
+        .ticket-waiting { background: #e9ecef; border-left: 4px solid #6c757d; }
+        .table-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; }
+        .table-box { padding: 12px 8px; border-radius: 6px; text-align: center; font-weight: bold; color: white; }
+        .table-free { background: #198754; }
+        .table-occupied { background: #dc3545; }
+        .table-cleaning { background: #ffc107; color: #333; }
+        .stat-card { background: white; border-radius: 8px; padding: 16px; text-align: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .stat-number { font-size: 2rem; font-weight: bold; color: #0d6efd; }
+        .stat-label { color: #666; margin-top: 4px; }
+        .panel-section { background: white; border-radius: 8px; padding: 16px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 16px; }
+        .section-title { font-size: 1.1rem; font-weight: bold; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 2px solid #0d6efd; }
+        .form-control:focus { box-shadow: none; border-color: #0d6efd; }
+        .btn-action { min-width: 80px; }
+        .current-calling { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; border-radius: 8px; padding: 20px; text-align: center; margin-bottom: 16px; }
+        .current-calling .number { font-size: 3rem; font-weight: bold; }
+        .current-calling .table { font-size: 1.2rem; }
+        .header-bar { background: #0d6efd; color: white; padding: 16px 0; margin-bottom: 20px; }
+        .header-bar h1 { margin: 0; font-size: 1.5rem; }
+    </style>
+</head>
+<body>
+    <div class="header-bar">
+        <div class="container">
+            <div class="d-flex justify-content-between align-items-center">
+                <h1>🍽️ 餐厅排队叫号系统</h1>
+                <div id="current-time" class="h5 mb-0"></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="container">
+        <div class="row g-4">
+            <div class="col-lg-4">
+                <div class="panel-section">
+                    <div class="section-title">📝 取号</div>
+                    <form id="ticket-form">
+                        <div class="mb-3">
+                            <label class="form-label">用餐人数</label>
+                            <input type="number" class="form-control" id="people-count" value="2" min="1" max="12">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">手机号（可选）</label>
+                            <input type="tel" class="form-control" id="phone" placeholder="用于接收短信提醒">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">推荐桌型</label>
+                            <div id="recommend-result" class="mb-2">
+                                <span class="badge bg-success">中桌 (4人)</span>
+                            </div>
+                            <select class="form-select" id="table-type">
+                                {% for code, info in table_types.items() %}
+                                <option value="{{ code }}">{{ info.name }} ({{ info.capacity }}人)</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="mb-3 form-check">
+                            <input type="checkbox" class="form-check-input" id="accept-upgrade">
+                            <label class="form-check-label">接受升档（大桌有空优先安排）</label>
+                        </div>
+                        <button type="submit" class="btn btn-primary w-100 btn-lg">取号</button>
+                    </form>
+                </div>
+
+                <div class="panel-section">
+                    <div class="section-title">🔔 当前叫号</div>
+                    <div id="current-calling-display">
+                        {% for code, info in table_types.items() %}
+                        <div class="current-calling-item mb-2 p-2 bg-light rounded">
+                            <strong>{{ info.name }}：</strong>
+                            <span id="calling-{{ code }}">暂无</span>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+
+                <div class="panel-section">
+                    <div class="section-title">📊 今日统计</div>
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <div class="stat-card">
+                                <div class="stat-number" id="stat-waiting">0</div>
+                                <div class="stat-label">等待中</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="stat-card">
+                                <div class="stat-number" id="stat-total">0</div>
+                                <div class="stat-label">今日取号</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="stat-card">
+                                <div class="stat-number" id="stat-seated">0</div>
+                                <div class="stat-label">已入座</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="stat-card">
+                                <div class="stat-number" id="stat-skip-rate">0%</div>
+                                <div class="stat-label">过号率</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-lg-8">
+                <div class="panel-section">
+                    <div class="section-title">🪑 桌台状态</div>
+                    <div id="tables-display"></div>
+                </div>
+
+                <div class="row g-3">
+                    {% for code, info in table_types.items() %}
+                    <div class="col-md-6">
+                        <div class="queue-card type-{{ code }}">
+                            <div class="queue-header d-flex justify-content-between align-items-center">
+                                <span>{{ info.name }} ({{ code }}类)</span>
+                                <span class="badge bg-light text-dark" id="queue-count-{{ code }}">0桌等待</span>
+                            </div>
+                            <div id="queue-{{ code }}" class="queue-list">
+                                <p class="text-muted mb-0">暂无等待</p>
+                            </div>
+                            <div class="mt-2 d-flex gap-2">
+                                <button class="btn btn-sm btn-outline-primary btn-action" onclick="callNext('{{ code }}')">叫号</button>
+                            </div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script>
+        const tableTypes = {{ table_types | tojson }};
+        const statusNames = {
+            'waiting': '候补中',
+            'ready': '待叫号',
+            'called': '已叫号',
+            'seated': '已入座',
+            'skipped': '已过号',
+            'left': '已离店'
+        };
+
+        const socket = io();
+
+        function updateTime() {
+            const now = new Date();
+            document.getElementById('current-time').textContent =
+                now.toLocaleDateString('zh-CN') + ' ' +
+                now.toLocaleTimeString('zh-CN');
+        }
+        setInterval(updateTime, 1000);
+        updateTime();
+
+        function updateRecommend() {
+            const people = document.getElementById('people-count').value;
+            fetch(`/api/recommend?people=${people}`)
+                .then(r => r.json())
+                .then(data => {
+                    if (data.success) {
+                        document.getElementById('recommend-result').innerHTML =
+                            `<span class="badge bg-success">${data.recommended_name} (推荐)</span>`;
+                        document.getElementById('table-type').value = data.recommended;
+                    }
+                });
+        }
+
+        document.getElementById('people-count').addEventListener('input', updateRecommend);
+        updateRecommend();
+
+        document.getElementById('ticket-form').addEventListener('submit', function(e) {
+            e.preventDefault();
+            const data = {
+                people_count: parseInt(document.getElementById('people-count').value),
+                phone: document.getElementById('phone').value,
+                table_type: document.getElementById('table-type').value,
+                accept_upgrade: document.getElementById('accept-upgrade').checked
+            };
+
+            fetch('/api/tickets', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(data)
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    alert(`取号成功！\n号码：${data.ticket.ticket_number}\n桌型：${tableTypes[data.ticket.table_type].name}\n前方等待：${data.ticket.queue_position - 1}桌`);
+                    document.getElementById('phone').value = '';
+                } else {
+                    alert('取号失败：' + data.error);
+                }
+            });
+        });
+
+        function callNext(tableType) {
+            fetch(`/api/tickets/0/call`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({table_type: tableType})
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (!data.success) {
+                    alert('叫号失败：' + data.error);
+                }
+            });
+        }
+
+        function updateQueue(data) {
+            const queue = data.queue;
+            const tables = data.tables;
+            const stats = data.stats;
+
+            for (const code of Object.keys(tableTypes)) {
+                const tickets = queue[code] || [];
+                const container = document.getElementById('queue-' + code);
+                const countEl = document.getElementById('queue-count-' + code);
+
+                countEl.textContent = tickets.length + '桌等待';
+
+                if (tickets.length === 0) {
+                    container.innerHTML = '<p class="text-muted mb-0">暂无等待</p>';
+                } else {
+                    let html = '';
+                    for (let i = 0; i < Math.min(tickets.length, 8); i++) {
+                        const t = tickets[i];
+                        let cls = 'ticket-waiting';
+                        if (t.status === 'called') cls = 'ticket-calling';
+                        else if (t.status === 'ready') cls = 'ticket-ready';
+
+                        const tableInfo = t.table_id ? ` → ${t.table_id}桌` : '';
+                        const upgradeBadge = t.accept_upgrade ? ' <span class="badge bg-info">升档</span>' : '';
+
+                        html += `<div class="ticket-item ${cls} d-flex justify-content-between align-items-center">
+                            <span>#${t.ticket_number} (${t.people_count}人)${upgradeBadge}</span>
+                            <span class="small">${statusNames[t.status] || t.status}${tableInfo}</span>
+                        </div>`;
+                    }
+                    if (tickets.length > 8) {
+                        html += `<div class="text-center text-muted small">还有 ${tickets.length - 8} 桌等待...</div>`;
+                    }
+                    container.innerHTML = html;
+                }
+
+                const callingTicket = tickets.find(t => t.status === 'called');
+                const callingEl = document.getElementById('calling-' + code);
+                if (callingTicket) {
+                    callingEl.innerHTML = `<strong class="text-danger">${callingTicket.ticket_number} → ${callingTicket.table_id}桌</strong>`;
+                } else {
+                    callingEl.textContent = '暂无';
+                }
+            }
+
+            let tablesHtml = '<div class="table-grid">';
+            for (const t of tables) {
+                let statusClass = 'table-free';
+                let statusText = '空闲';
+                if (t.status === 'occupied') { statusClass = 'table-occupied'; statusText = '占用'; }
+                else if (t.status === 'cleaning') { statusClass = 'table-cleaning'; statusText = '待清理'; }
+
+                tablesHtml += `<div class="table-box ${statusClass}" onclick="tableAction('${t.id}', '${t.status}')">
+                    <div>${t.id}</div>
+                    <div class="small">${statusText}</div>
+                </div>`;
+            }
+            tablesHtml += '</div>';
+            document.getElementById('tables-display').innerHTML = tablesHtml;
+
+            document.getElementById('stat-waiting').textContent = stats.waiting;
+            document.getElementById('stat-total').textContent = stats.total_tickets;
+            document.getElementById('stat-seated').textContent = stats.seated + stats.left;
+            document.getElementById('stat-skip-rate').textContent = stats.skip_rate + '%';
+        }
+
+        function tableAction(tableId, status) {
+            if (status === 'cleaning') {
+                if (confirm(`确认 ${tableId} 桌已清理完成？`)) {
+                    fetch(`/api/tables/${tableId}/clean`, {method: 'POST'})
+                        .then(r => r.json())
+                        .then(data => {
+                            if (!data.success) alert('操作失败：' + data.error);
+                        });
+                }
+            }
+        }
+
+        socket.on('queue_update', function(data) {
+            updateQueue(data);
+        });
+
+        fetch('/api/queue').then(r => r.json()).then(data => {
+            fetch('/api/tables').then(r2 => r2.json()).then(data2 => {
+                fetch('/api/stats').then(r3 => r3.json()).then(data3 => {
+                    updateQueue({
+                        queue: data.queue,
+                        tables: data2.tables,
+                        stats: data3.stats
+                    });
+                });
+            });
+        });
+    </script>
+</body>
+</html>

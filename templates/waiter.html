@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>服务员端 - 叫号系统</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background: #f0f2f5; font-family: "Microsoft YaHei", sans-serif; padding-bottom: 20px; }
+        .header { background: #0d6efd; color: white; padding: 12px 16px; position: sticky; top: 0; z-index: 100; }
+        .header h2 { margin: 0; font-size: 1.2rem; }
+        .card { border: none; border-radius: 12px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+        .card-header { background: white; border-bottom: 1px solid #eee; font-weight: bold; border-radius: 12px 12px 0 0 !important; }
+        .section-title { font-size: 1rem; font-weight: bold; margin: 12px 0 8px; color: #333; }
+        .ticket-item { padding: 12px; border-radius: 8px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+        .ticket-calling { background: #fff3cd; border-left: 4px solid #ffc107; }
+        .ticket-seated { background: #d1e7dd; border-left: 4px solid #198754; }
+        .ticket-waiting { background: #f8f9fa; border-left: 4px solid #6c757d; }
+        .ticket-skipped { background: #f8d7da; border-left: 4px solid #dc3545; }
+        .ticket-number { font-size: 1.2rem; font-weight: bold; color: #333; }
+        .ticket-info { font-size: 0.9rem; color: #666; }
+        .btn-big { padding: 14px; font-size: 1rem; border-radius: 10px; font-weight: bold; }
+        .table-box { padding: 14px; border-radius: 8px; text-align: center; font-weight: bold; color: white; margin-bottom: 8px; }
+        .table-free { background: #198754; }
+        .table-occupied { background: #dc3545; }
+        .table-cleaning { background: #ffc107; color: #333; }
+        .type-tab { padding: 8px 16px; border-radius: 20px; cursor: pointer; background: #e9ecef; color: #666; display: inline-block; margin-right: 6px; margin-bottom: 6px; }
+        .type-tab.active { background: #0d6efd; color: white; }
+        .action-btns { display: flex; gap: 6px; }
+        .action-btns button { padding: 6px 10px; font-size: 0.85rem; }
+        .stat-badge { display: inline-block; padding: 4px 10px; border-radius: 12px; font-size: 0.85rem; }
+        .bg-waiting { background: #e3f2fd; color: #1565c0; }
+        .bg-seated { background: #e8f5e9; color: #2e7d32; }
+        .bg-cleaning { background: #fff8e1; color: #f57f17; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h2>📱 服务员工作台</h2>
+    </div>
+
+    <div class="container-fluid px-3">
+        <div class="d-flex flex-wrap py-2">
+            <span class="type-tab active" data-type="all" onclick="switchType('all')">全部</span>
+            {% for code, info in table_types.items() %}
+            <span class="type-tab" data-type="{{ code }}" onclick="switchType('{{ code }}')">{{ info.name }}</span>
+            {% endfor %}
+        </div>
+
+        <div class="card">
+            <div class="card-body">
+                <div class="d-flex justify-content-around text-center">
+                    <div>
+                        <div class="h4 mb-0 text-primary" id="stat-waiting">0</div>
+                        <div class="small text-muted">等待中</div>
+                    </div>
+                    <div>
+                        <div class="h4 mb-0 text-success" id="stat-seated">0</div>
+                        <div class="small text-muted">已入座</div>
+                    </div>
+                    <div>
+                        <div class="h4 mb-0 text-warning" id="stat-cleaning">0</div>
+                        <div class="small text-muted">待清理</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="section-title">📢 待叫号 / 已叫号</div>
+        <div id="calling-list"></div>
+
+        <div class="section-title">🪑 桌台状态</div>
+        <div id="tables-list"></div>
+
+        <div class="section-title">⏰ 过号列表</div>
+        <div id="skipped-list"></div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script>
+        const tableTypes = {{ table_types | tojson }};
+        let currentType = 'all';
+        const socket = io();
+
+        function switchType(type) {
+            currentType = type;
+            document.querySelectorAll('.type-tab').forEach(el => {
+                el.classList.toggle('active', el.dataset.type === type);
+            });
+            renderAll();
+        }
+
+        function filterByType(items, typeKey) {
+            if (currentType === 'all') return items;
+            return items.filter(item => item[typeKey] === currentType);
+        }
+
+        function renderCalling(tickets) {
+            const active = tickets.filter(t => t.status === 'called' || t.status === 'ready' || t.status === 'waiting');
+            const filtered = filterByType(active, 'table_type');
+            const sorted = filtered.sort((a, b) => {
+                const order = {called: 0, ready: 1, waiting: 2};
+                return (order[a.status] || 9) - (order[b.status] || 9) || a.id - b.id;
+            });
+
+            const container = document.getElementById('calling-list');
+            if (sorted.length === 0) {
+                container.innerHTML = '<div class="text-center text-muted py-3">暂无叫号</div>';
+                return;
+            }
+
+            let html = '';
+            for (const t of sorted.slice(0, 10)) {
+                let cls = 'ticket-waiting';
+                if (t.status === 'called') cls = 'ticket-calling';
+                else if (t.status === 'ready') cls = 'ticket-calling';
+
+                const typeName = tableTypes[t.table_type]?.name || t.table_type;
+                const tableInfo = t.table_id ? ` · ${t.table_id}桌` : '';
+
+                html += `<div class="ticket-item ${cls}">
+                    <div>
+                        <div class="ticket-number">${t.ticket_number}</div>
+                        <div class="ticket-info">${typeName} · ${t.people_count}人${tableInfo}</div>
+                    </div>
+                    <div class="action-btns">
+                        ${t.status === 'called' ? `<button class="btn btn-success btn-sm" onclick="seatTicket(${t.id})">入座</button>` : ''}
+                        ${t.status === 'waiting' || t.status === 'ready' ? `<button class="btn btn-primary btn-sm" onclick="callTicket(${t.id}, '${t.table_type}')">叫号</button>` : ''}
+                        ${t.status !== 'skipped' ? `<button class="btn btn-outline-danger btn-sm" onclick="skipTicket(${t.id})">过号</button>` : ''}
+                    </div>
+                </div>`;
+            }
+            container.innerHTML = html;
+        }
+
+        function renderTables(tables) {
+            const filtered = filterByType(tables, 'table_type');
+            const container = document.getElementById('tables-list');
+
+            if (filtered.length === 0) {
+                container.innerHTML = '<div class="text-center text-muted py-3">暂无桌台</div>';
+                return;
+            }
+
+            let html = '<div class="row g-2">';
+            for (const t of filtered) {
+                let statusClass = 'table-free';
+                let statusText = '空闲';
+                if (t.status === 'occupied') { statusClass = 'table-occupied'; statusText = '占用'; }
+                else if (t.status === 'cleaning') { statusClass = 'table-cleaning'; statusText = '待清理'; }
+
+                html += `<div class="col-4 col-md-3">
+                    <div class="table-box ${statusClass}" onclick="tableAction('${t.id}', '${t.status}', ${t.current_ticket_id || 'null'})">
+                        <div>${t.id}</div>
+                        <div class="small">${statusText}</div>
+                    </div>
+                </div>`;
+            }
+            html += '</div>';
+            container.innerHTML = html;
+        }
+
+        function renderSkipped(tickets) {
+            const skipped = tickets.filter(t => t.status === 'skipped');
+            const filtered = filterByType(skipped, 'table_type');
+
+            const container = document.getElementById('skipped-list');
+            if (filtered.length === 0) {
+                container.innerHTML = '<div class="text-center text-muted py-3">暂无过号</div>';
+                return;
+            }
+
+            let html = '';
+            for (const t of filtered.slice(0, 8)) {
+                const typeName = tableTypes[t.table_type]?.name || t.table_type;
+                html += `<div class="ticket-item ticket-skipped">
+                    <div>
+                        <div class="ticket-number">${t.ticket_number}</div>
+                        <div class="ticket-info">${typeName} · ${t.people_count}人 · 已过号</div>
+                    </div>
+                    <div class="action-btns">
+                        <button class="btn btn-sm btn-outline-primary" onclick="recallTicket(${t.id})">重排</button>
+                    </div>
+                </div>`;
+            }
+            container.innerHTML = html;
+        }
+
+        function renderAll() {
+            if (!window.currentData) return;
+            const { queue, tables, stats } = window.currentData;
+
+            const allTickets = [];
+            for (const type of Object.keys(queue)) {
+                allTickets.push(...queue[type]);
+            }
+
+            renderCalling(allTickets);
+            renderTables(tables);
+            renderSkipped(allTickets);
+
+            const waiting = tables.filter(t => {
+                if (currentType !== 'all' && t.table_type !== currentType) return false;
+                return t.status === 'free';
+            }).length;
+
+            const seated = tables.filter(t => {
+                if (currentType !== 'all' && t.table_type !== currentType) return false;
+                return t.status === 'occupied';
+            }).length;
+
+            const cleaning = tables.filter(t => {
+                if (currentType !== 'all' && t.table_type !== currentType) return false;
+                return t.status === 'cleaning';
+            }).length;
+
+            document.getElementById('stat-waiting').textContent = stats.waiting;
+            document.getElementById('stat-seated').textContent = seated;
+            document.getElementById('stat-cleaning').textContent = cleaning;
+        }
+
+        function callTicket(ticketId, tableType) {
+            if (!confirm('确认叫号？')) return;
+            fetch(`/api/tickets/${ticketId}/call`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({table_type: tableType})
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (!data.success) alert('叫号失败：' + data.error);
+            });
+        }
+
+        function seatTicket(ticketId) {
+            if (!confirm('确认客人已入座？')) return;
+            fetch(`/api/tickets/${ticketId}/seat`, {method: 'POST'})
+                .then(r => r.json())
+                .then(data => {
+                    if (!data.success) alert('操作失败：' + data.error);
+                });
+        }
+
+        function skipTicket(ticketId) {
+            if (!confirm('确认过号？')) return;
+            fetch(`/api/tickets/${ticketId}/skip`, {method: 'POST'})
+                .then(r => r.json())
+                .then(data => {
+                    if (!data.success) alert('操作失败：' + data.error);
+                });
+        }
+
+        function recallTicket(ticketId) {
+            if (!confirm('重新加入队列？')) return;
+            fetch(`/api/tickets/${ticketId}/recall`, {method: 'POST'})
+                .then(r => r.json())
+                .then(data => {
+                    if (!data.success) alert('操作失败：' + data.error);
+                });
+        }
+
+        function leaveTicket(ticketId) {
+            if (!confirm('确认客人离店？桌台将变为待清理')) return;
+            fetch(`/api/tickets/${ticketId}/leave`, {method: 'POST'})
+                .then(r => r.json())
+                .then(data => {
+                    if (!data.success) alert('操作失败：' + data.error);
+                });
+        }
+
+        function tableAction(tableId, status, ticketId) {
+            if (status === 'cleaning') {
+                if (confirm(`确认 ${tableId} 桌已清理完成？`)) {
+                    fetch(`/api/tables/${tableId}/clean`, {method: 'POST'})
+                        .then(r => r.json())
+                        .then(data => {
+                            if (!data.success) alert('操作失败：' + data.error);
+                        });
+                }
+            } else if (status === 'occupied' && ticketId) {
+                const action = confirm(`桌台 ${tableId} 被占用中\n\n点击确定：客人离店\n点击取消：查看详情`);
+                if (action) {
+                    leaveTicket(ticketId);
+                }
+            } else if (status === 'free') {
+                if (confirm(`使用 ${tableId} 桌叫号？`)) {
+                    fetch('/api/tickets/0/call', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({table_id: tableId})
+                    })
+                    .then(r => r.json())
+                    .then(data => {
+                        if (!data.success) alert('叫号失败：' + data.error);
+                    });
+                }
+            }
+        }
+
+        socket.on('queue_update', function(data) {
+            window.currentData = data;
+            renderAll();
+        });
+
+        Promise.all([
+            fetch('/api/queue').then(r => r.json()),
+            fetch('/api/tables').then(r => r.json()),
+            fetch('/api/stats').then(r => r.json())
+        ]).then(([queueData, tablesData, statsData]) => {
+            window.currentData = {
+                queue: queueData.queue,
+                tables: tablesData.tables,
+                stats: statsData.stats
+            };
+            renderAll();
+        });
+    </script>
+</body>
+</html>

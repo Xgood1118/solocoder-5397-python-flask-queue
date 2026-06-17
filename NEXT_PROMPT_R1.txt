@@ -1,0 +1,6 @@
+R1 修复：
+1. /api/tickets/<id>/call 必须接受 <id> 参数并指定叫该号码（而非忽略 id 自动选下一个）；或新增 POST /api/tickets/<id>/call-spec 区分两种语义。
+2. /api/tickets/<id>/seat 严格按状态机：只允许 called → seated；ready 必须先 call 才能 seat。
+3. /api/tickets/<id>/seat|skip|recall|leave|reverse_seat 接受 ticket_number 字符串（GET 已支持），避免非整数 500。
+4. WebSocket 连不上时报 Invalid frame header，需排查 socket.io 服务端 polling/websocket 协商。
+5. 推荐逻辑：8 人应允许选包间（当前只返回 C/D，但 D 容量 10 包含 8）。
